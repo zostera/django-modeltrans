@@ -76,6 +76,33 @@ def get_instance_field_value(instance, path):
     return value
 
 
+class TranslatedFieldTransform(Transform):
+    """
+    Replace a transform on the `i18n` field with the expression for a translated field.
+
+    Arguments:
+        path (str): name of the translated field, prefixed with the relations to follow from the
+            model being queried, separated by dots.
+        fallback (bool): whether to use the fallback languages.
+    """
+
+    def __init__(self, path, fallback, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.path = path.split(".")
+        self.fallback = fallback
+
+    def as_sql(self, compiler, connection):
+        *relations, field_name = self.path
+        model = compiler.query.model
+        for relation in relations:
+            model = model._meta.get_field(relation).related_model
+
+        expression = model._meta.get_field(field_name).as_expression(
+            LOOKUP_SEP.join(self.path), fallback=self.fallback
+        )
+        return compiler.compile(expression.resolve_expression(compiler.query))
+
+
 class FallbackTransform(Transform):
     """
     Custom version of KeyTextTransform to use a database field as part of the key.

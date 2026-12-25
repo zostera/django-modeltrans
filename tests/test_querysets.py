@@ -1,5 +1,4 @@
 import pickle
-from unittest import skipIf
 
 from django.db import models
 from django.db.models import F, Q
@@ -9,7 +8,16 @@ from django.utils.translation import override
 from modeltrans.fields import TranslationField
 from modeltrans.translator import translate_model
 
-from .app.models import Attribute, Blog, BlogAttr, Category, Challenge, ChallengeContent, Site
+from .app.models import (
+    Attribute,
+    Blog,
+    BlogAttr,
+    Category,
+    Challenge,
+    ChallengeContent,
+    ChildArticle,
+    Site,
+)
 from .utils import CreateTestModel, load_wiki
 
 
@@ -546,23 +554,20 @@ class OrderByTest(TestCase):
 
             self.assertEqual(key(qs, "title"), "Wolf Wolf2")
 
-    @skipIf(True, "Needs a solution")
     def test_order_by_distinct(self):
         """
-        Postgres requires the distict expression to match the order_by expression.
+        Postgres requires the distinct expression to match the order_by expression.
         This is because it needs to reliably choose the first row from a set of
         duplicates, which is only possible if the results are also ordered by the
         value that needs to be distinct.
 
         https://github.com/zostera/django-modeltrans/issues/27
 
-        The english case works, as the queryset is sorted on `title_i18n`, which is
-        translated to `title`.
+        For the default language, `title_i18n` is translated to `title`, so passing
+        either name to `distinct()` matches the `order_by()` expression.
 
-        For the dutch case, this error message is raised, because `title_i18n`
-        translates to a COALESCE-expression, resulting in a database error:
-
-        SELECT DISTINCT ON expressions must match initial ORDER BY expressions.
+        For the dutch case, `title_i18n` translates to a COALESCE-expression, so
+        `distinct()` has to point at the same expression to be accepted.
         """
 
         with override("en"):
@@ -573,13 +578,117 @@ class OrderByTest(TestCase):
             )
             self.assertEqual(key(qs, "title_i18n"), "Falcon Vulture")
 
+            qs = (
+                Blog.objects.filter(category__name_i18n="Birds")
+                .order_by("title_i18n")
+                .distinct("title_i18n")
+            )
+            self.assertEqual(key(qs, "title_i18n"), "Falcon Vulture")
+
         with override("nl"):
             qs = (
                 Blog.objects.filter(category__name_i18n="Vogels")
                 .order_by("title_i18n")
                 .distinct("title_i18n")
             )
-            self.assertEqual(key(qs, "title_i18n"), "Valk Gier")
+            self.assertEqual(key(qs, "title_i18n"), "Gier Valk")
+
+            qs = (
+                Blog.objects.filter(category__name_i18n="Vogels")
+                .order_by("-title_nl")
+                .distinct("title_nl")
+            )
+            self.assertEqual(key(qs, "title_nl"), "Valk Gier")
+
+
+class DistinctTest(TestCase):
+    """
+    Combinations of `distinct()` on translated fields with other queryset methods.
+    """
+
+    @classmethod
+    def setUpTestData(self):
+        birds = Category.objects.create(
+            name="Birds", name_nl="Vogels", title="Birds", title_nl="Vogels"
+        )
+        mammals = Category.objects.create(
+            name="Mammals", name_nl="Zoogdieren", title="Mammals", title_nl="Zoogdieren"
+        )
+
+        Blog.objects.bulk_create(
+            [
+                Blog(title="Falcon", title_nl="Valk", category=birds),
+                Blog(title="Falcon", title_nl="Valk", category=birds),
+                Blog(title="Vulture", title_nl="Gier", category=birds),
+                Blog(title="Bat", category=mammals),
+            ]
+        )
+
+    def test_distinct_then_values_list(self):
+        with override("nl"):
+            qs = Blog.objects.order_by("title_i18n").distinct("title_i18n")
+            self.assertEqual(list(qs.values_list("title_i18n", flat=True)), ["Bat", "Gier", "Valk"])
+
+    def test_distinct_then_exists(self):
+        with override("nl"):
+            qs = Blog.objects.order_by("title_i18n").distinct("title_i18n")
+            self.assertTrue(qs.exists())
+
+    def test_values_list_then_distinct(self):
+        with override("nl"):
+            qs = (
+                Blog.objects.values_list("category__name", "title_i18n")
+                .order_by("title_i18n")
+                .distinct("title_i18n")
+            )
+            self.assertEqual(list(qs), [("Mammals", "Bat"), ("Birds", "Gier"), ("Birds", "Valk")])
+
+    def test_values_then_distinct(self):
+        with override("nl"):
+            qs = Blog.objects.values("title_i18n").order_by("title_i18n").distinct("title_i18n")
+            self.assertEqual(
+                list(qs),
+                [{"title_i18n": "Bat"}, {"title_i18n": "Gier"}, {"title_i18n": "Valk"}],
+            )
+
+    def test_distinct_then_filter_same_field(self):
+        qs = Blog.objects.order_by("title_nl").distinct("title_nl").filter(title_nl__startswith="V")
+        self.assertEqual(key(qs, "title_nl"), "Valk")
+
+    def test_distinct_on_same_field_name_of_related_model(self):
+        # Both `Blog` and `Category` have a translated `title` field.
+        with override("nl"):
+            qs = Blog.objects.order_by("category__title_i18n", "title_i18n").distinct(
+                "category__title_i18n", "title_i18n"
+            )
+            self.assertEqual(key(qs, "title_i18n"), "Gier Valk Bat")
+
+    def test_order_by_expression_then_distinct(self):
+        qs = Blog.objects.filter(category__name="Birds").order_by(F("title_nl").desc())
+        self.assertEqual(key(qs.distinct("title_nl"), "title_nl"), "Valk Gier")
+
+    def test_distinct_does_not_change_original_queryset(self):
+        base = Blog.objects.order_by("title_i18n")
+        with override("nl"):
+            base.distinct("title_i18n")
+
+        self.assertEqual(base.query.annotations, {})
+
+    def test_distinct_on_inherited_model(self):
+        for title, child_title_nl in (("a", "x"), ("b", "y"), ("a", "y")):
+            ChildArticle.objects.create(
+                title=title, title_nl=title, child_title="z", child_title_nl=child_title_nl
+            )
+
+        for field_name, expected in (("title_nl", "a b"), ("child_title_nl", "x y")):
+            with self.subTest(field_name):
+                qs = ChildArticle.objects.order_by(field_name).distinct(field_name)
+                self.assertEqual(key(qs, field_name), expected)
+
+    def test_distinct_does_not_add_a_column(self):
+        with override("nl"):
+            qs = Blog.objects.values_list("pk").order_by("title_i18n").distinct("title_i18n")
+            self.assertEqual([len(row) for row in qs], [1, 1, 1])
 
 
 class FallbackOrderByTest(TestCase):

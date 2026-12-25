@@ -1,5 +1,8 @@
+from functools import partial
+
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import F, JSONField, Value, fields
+from django.db.models.constants import LOOKUP_SEP
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast, Coalesce, NullIf
 from django.utils.translation import gettext
@@ -7,6 +10,7 @@ from django.utils.translation import gettext
 from .conf import get_default_language, get_fallback_chain, get_modeltrans_setting
 from .utils import (
     FallbackTransform,
+    TranslatedFieldTransform,
     build_localized_fieldname,
     get_instance_field_value,
     get_language,
@@ -263,6 +267,19 @@ class TranslatedVirtualField:
         ]
         return Coalesce(*lookups, output_field=self.output_field())
 
+    def as_transform_name(self, bare_lookup, fallback=True):
+        """
+        Like `as_expression()`, but return a name, for the places where Django only accepts names.
+        """
+        language = self.get_language()
+        if language == DEFAULT_LANGUAGE:
+            return self._localized_lookup(language, bare_lookup)
+
+        *relations, _ = bare_lookup.split(LOOKUP_SEP)
+        path = ".".join([*relations, build_localized_fieldname(self.original_name, language)])
+        prefix = "modeltrans:fallback" if fallback else "modeltrans"
+        return LOOKUP_SEP.join([*relations, "i18n", f"{prefix}:{path}"])
+
 
 class TranslationField(JSONField):
     """
@@ -314,6 +331,17 @@ class TranslationField(JSONField):
         kwargs["virtual_fields"] = self.virtual_fields
 
         return name, path, args, kwargs
+
+    def get_transform(self, name):
+        """
+        Handle the names from `TranslatedVirtualField.as_transform_name()`, any other name is a
+        normal lookup of a key in the JSON value.
+        """
+        prefix, _, path = name.rpartition(":")
+        if prefix not in ("modeltrans", "modeltrans:fallback"):
+            return super().get_transform(name)
+
+        return partial(TranslatedFieldTransform, path, prefix == "modeltrans:fallback")
 
     def get_translated_fields(self):
         """Return a generator for all translated fields."""
