@@ -18,6 +18,8 @@ translated field names must be passed to ``.order_by()``::
 
     Blog.objects.order_by("title_i18n").distinct("title_i18n")
 
+When ordering by an expression like ``F("title_nl")``, call ``.order_by()`` before ``.distinct()``.
+
 
 Fields supported
 ----------------

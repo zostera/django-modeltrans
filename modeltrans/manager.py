@@ -277,20 +277,26 @@ class MultilingualQuerySet(QuerySet):
 
     def distinct(self, *field_names):
         """
-        Annotate translated fields before using them in the `DISTINCT ON` clause.
+        Allow translated fields in the `DISTINCT ON` clause.
 
         Postgres requires the `DISTINCT ON` expressions to match the leading `ORDER BY`
-        expressions. `order_by()` inlines the expression for a translated field, so the
-        annotation added here has to resolve to the same SQL.
+        expressions. `order_by("title_nl")` uses the fallback languages for `title_nl`, but
+        `order_by(F("title_nl"))` does not, so use the variant that is already ordered by.
 
         https://docs.djangoproject.com/en/stable/ref/models/querysets/#distinct
         """
+        ordering = [getattr(item, "expression", item) for item in self.query.order_by]
+
         new_field_names = []
         for field_name in field_names:
             field, lookup_type = self._get_field(field_name)
             if isinstance(field, TranslatedVirtualField):
                 assert lookup_type is None, f"{field_name} is not a valid distinct lookup"
-                field_name = self._add_i18n_annotation(virtual_field=field, bare_lookup=field_name)
+                fallback = (
+                    field.language is None
+                    or field.as_expression(field_name, fallback=False) not in ordering
+                )
+                field_name = field.as_transform_name(field_name, fallback=fallback)
             new_field_names.append(field_name)
 
         return super().distinct(*new_field_names)
